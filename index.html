@@ -604,6 +604,12 @@ const SB_URL='https://fpsdnsczmlfcexaqsviq.supabase.co',SB_KEY='sb_publishable_n
 const clone=o=>o==null?o:JSON.parse(JSON.stringify(o));
 const $=id=>document.getElementById(id);
 let S={},lis=[],sess=null,pollT=null,lastHash='',online=true;
+const INACT=4*3600*1000;
+const getLast=()=>{try{return +localStorage.getItem('mediten_last')||0}catch(e){return 0}};
+const touch=()=>{try{localStorage.setItem('mediten_last',String(Date.now()))}catch(e){}};
+let lastTouch=0;['click','keydown','touchstart'].forEach(ev=>document.addEventListener(ev,()=>{const n=Date.now();if(n-lastTouch>30000&&sess){lastTouch=n;touch()}},{passive:true}));
+function expired(){return sess&&getLast()&&Date.now()-getLast()>INACT}
+function forceLogout(){sess=null;saveSess();clearInterval(pollT);S={};kv('S',{});lastHash='';notify();showLogin();status('Session expirée (4 h sans activité)','wa');$('lg_msg').textContent='Session expirée après 4 h d\'inactivité. Reconnectez-vous.'}
 try{sess=JSON.parse(localStorage.getItem('mediten_sess')||'null')}catch(e){}
 const saveSess=()=>{try{sess?localStorage.setItem('mediten_sess',JSON.stringify(sess)):localStorage.removeItem('mediten_sess')}catch(e){}};
 const idb=()=>new Promise((res,rej)=>{const r=indexedDB.open('mediten-sav-sb',1);r.onupgradeneeded=()=>r.result.createObjectStore('kv');r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)});
@@ -619,6 +625,7 @@ async function auth(body,grant){
 }
 async function token(){
   if(!sess)throw {code:401,msg:'Non connecté'};
+  if(expired()){forceLogout();throw {code:401,msg:'Session expirée'}}
   if(Date.now()>sess.exp){try{await auth({refresh_token:sess.refresh},'refresh_token')}catch(e){if(e.code===400||e.code===401||e.code===403){sess=null;saveSess();showLogin()}throw e}}
   return sess.access;
 }
@@ -639,8 +646,8 @@ async function pull(force){
     if(e&&e.code)status('Erreur Supabase '+e.code+' : '+(e.msg||'')+(e.code===404?' (la table « docs » n\'existe pas : exécutez le SQL)':''),'er');else status('Hors ligne : données en cache, enregistrement impossible','er');
   }
 }
-function schedule(){clearInterval(pollT);pollT=setInterval(()=>{if(!document.hidden&&sess)pull()},6000)}
-document.addEventListener('visibilitychange',()=>{if(!document.hidden&&sess)pull()});
+function schedule(){clearInterval(pollT);pollT=setInterval(()=>{if(expired())return forceLogout();if(!document.hidden&&sess)pull()},6000)}
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&sess){if(expired())return forceLogout();touch();pull()}});
 function snap(c,id){const v=S[c]&&S[c][id];return {id,exists:v!==undefined,data:()=>clone(v),metadata:{fromCache:false}}}
 function csnap(c){const o=S[c]||{};return {docs:Object.keys(o).map(id=>({id,exists:true,data:()=>clone(o[id])})),metadata:{fromCache:false}}}
 async function put(c,id,d,isNew){
@@ -674,7 +681,7 @@ const db={doc:mk,collection:mk};
 const dl={async save({filename,data}){const blob=data instanceof Blob?data:new Blob([data]);const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=filename;document.body.appendChild(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove()},4000)}};
 let resolveLogin;const loginP=new Promise(r=>resolveLogin=r);
 function showLogin(){$('login').hidden=false;$('lg_msg').textContent=''}
-async function afterLogin(){$('login').hidden=true;status('Synchronisation…','wa');await pull(true);schedule();resolveLogin()}
+async function afterLogin(){touch();$('login').hidden=true;status('Synchronisation…','wa');await pull(true);schedule();resolveLogin()}
 let readyP=(async()=>{
   const cached=await kv('S');if(cached&&Object.keys(cached).length)S=cached;
   const b=$('usbbar');
@@ -683,7 +690,8 @@ let readyP=(async()=>{
   $('lg_form').onsubmit=async e=>{e.preventDefault();const m=$('lg_msg');m.textContent='Connexion…';
     try{await auth({email:$('lg_email').value.trim(),password:$('lg_pass').value},'password');sess.email=$('lg_email').value.trim();saveSess();await afterLogin()}
     catch(x){m.textContent=(x&&x.code===400)?'Email ou mot de passe incorrect.':((x&&x.msg)||'Connexion impossible. Vérifiez internet.')}};
-  if(sess){try{await token();await afterLogin()}catch(e){if(sess){status('Hors ligne : données en cache','er');$('login').hidden=true;resolveLogin()}}}
+  if(sess&&expired()){forceLogout()}
+  else if(sess){touch();try{await token();await afterLogin()}catch(e){if(sess){status('Hors ligne : données en cache','er');$('login').hidden=true;resolveLogin()}}}
   else{showLogin();status('Non connecté','wa')}
 })();
 window.claude={use:async n=>{await readyP;await loginP;return n==='db'?db:n==='downloads'?dl:null}};
