@@ -1,0 +1,12 @@
+name: Keepalive Supabase
+on:
+  schedule:
+    - cron: '17 6 * * *'
+  workflow_dispatch:
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping Supabase
+        run: |
+          curl -sS -f "https://fpsdnsczmlfcexaqsviq.supabase.co/rest/v1/ping?select=id&limit=1" -H "apikey: sb_publishable_nZSF-lzVGtFGIX2Y2oxZ-g_fbcgk1wC"
