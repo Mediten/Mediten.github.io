@@ -144,6 +144,7 @@ body{margin:0}
       <label>Date fin<input type="date" id="fin"></label>
       <label>Heure début<input type="time" id="hDebut"></label>
       <label>Heure fin<input type="time" id="hFin"></label>
+      <div class="full msg e" id="dwarn" hidden></div>
     </fieldset>
     <fieldset><legend>Intervention</legend>
       <label class="full">Description de la panne<textarea id="panne"></textarea></label>
@@ -155,10 +156,12 @@ body{margin:0}
     </fieldset>
     <fieldset><legend>Signature S.A.V</legend>
       <label class="full">Technicien<input id="tech"></label>
+      <datalist id="svcl"><option value="LABORATOIRE"><option value="ANATOMIE PATHOLOGIQUE"></datalist>
     </fieldset>
     <div class="acts">
       <button class="p" id="save">Enregistrer</button>
       <button type="button" id="pdf" hidden>Télécharger en PDF</button>
+      <button type="button" id="share" hidden>Partager le PDF</button>
       <label class="ck" id="chkw"><input type="checkbox" id="inclchk" checked>Ajouter la check-list au PDF</label>
       <button type="button" id="xls" hidden>Télécharger en Excel</button>
       <button type="button" id="back">Retour au registre</button>
@@ -605,6 +608,12 @@ const clone=o=>o==null?o:JSON.parse(JSON.stringify(o));
 const $=id=>document.getElementById(id);
 let S={},lis=[],sess=null,pollT=null,lastHash='',online=true;
 const INACT=4*3600*1000;
+let Q=[];try{Q=JSON.parse(localStorage.getItem('mediten_q')||'[]')}catch(e){}
+const saveQ=()=>{try{localStorage.setItem('mediten_q',JSON.stringify(Q))}catch(e){}};
+const isNet=e=>e instanceof TypeError||(e&&e.name==='TypeError');
+const pad7=n=>String(n).padStart(7,'0');
+let flushing=false,note='';
+function pendTxt(){return Q.length?Q.length+' modification'+(Q.length>1?'s':'')+' en attente d\'envoi':''}
 const getLast=()=>{try{return +localStorage.getItem('mediten_last')||0}catch(e){return 0}};
 const touch=()=>{try{localStorage.setItem('mediten_last',String(Date.now()))}catch(e){}};
 let lastTouch=0;['click','keydown','touchstart'].forEach(ev=>document.addEventListener(ev,()=>{const n=Date.now();if(n-lastTouch>30000&&sess){lastTouch=n;touch()}},{passive:true}));
@@ -637,12 +646,14 @@ async function api(path,opt={}){
 }
 async function pull(force){
   try{
+    if(Q.length){await flush();if(Q.length){status('Hors ligne : '+pendTxt(),'er');return}}
     const rows=await api('docs?select=collection,id,data&limit=10000');
     const h=JSON.stringify(rows);online=true;
     if(h!==lastHash||force){lastHash=h;const n={};rows.forEach(r=>{(n[r.collection]=n[r.collection]||{})[r.id]=r.data});S=n;kv('S',S);notify()}
     status('Connecté : '+(sess.email||'')+' · synchronisé ✓','ok');
   }catch(e){
     online=false;if(e&&(e.code===401||!sess))return;
+    if(Q.length&&isNet(e)){status('Hors ligne : '+pendTxt(),'er');return}
     if(e&&e.code)status('Erreur Supabase '+e.code+' : '+(e.msg||'')+(e.code===404?' (la table « docs » n\'existe pas : exécutez le SQL)':''),'er');else status('Hors ligne : données en cache, enregistrement impossible','er');
   }
 }
@@ -657,11 +668,43 @@ async function put(c,id,d,isNew){
     await api('docs?on_conflict=collection,id',{method:'POST',headers:{Prefer:isNew?'return=minimal':'resolution=merge-duplicates,return=minimal'},body:JSON.stringify({collection:c,id,data:d,updated_at:new Date().toISOString()})});
     status('Connecté : '+(sess.email||'')+' · enregistré ✓','ok');
   }catch(e){
+    if(isNet(e)){Q.push({op:'put',c,id,d:clone(d),isNew});saveQ();kv('S',S);status('Hors ligne : enregistré sur cet appareil · '+pendTxt(),'wa');return}
     if(had===undefined)delete S[c][id];else S[c][id]=had;notify();
     if(e&&e.code==='conflict')pull(true);
     throw e;
   }
 }
+async function flush(){
+  if(flushing||!sess||!Q.length)return;flushing=true;
+  try{
+    while(Q.length){
+      const o=Q[0];
+      try{
+        if(o.op==='put')await api('docs?on_conflict=collection,id',{method:'POST',headers:{Prefer:o.isNew?'return=minimal':'resolution=merge-duplicates,return=minimal'},body:JSON.stringify({collection:o.c,id:o.id,data:o.d,updated_at:new Date().toISOString()})});
+        else await api('docs?collection=eq.'+encodeURIComponent(o.c)+'&id=eq.'+encodeURIComponent(o.id),{method:'DELETE',headers:{Prefer:'return=minimal'}});
+        Q.shift();saveQ();
+      }catch(e){
+        if(isNet(e))break;
+        if(e&&e.code==='conflict'&&o.op==='put'&&o.c==='bons'){
+          const rows=await api('docs?select=collection,id,data&or=(collection.eq.bons,collection.eq.meta)&limit=10000');
+          let mx=0;rows.forEach(r=>{if(r.collection==='bons')mx=Math.max(mx,parseInt(r.id,10)||0);if(r.collection==='meta'&&r.id==='counter')mx=Math.max(mx,(r.data&&r.data.last)||0)});
+          const nid=pad7(mx+1);
+          if(S.bons)delete S.bons[o.id];(S.bons=S.bons||{})[nid]=o.d;
+          Q.shift();Q.unshift({op:'put',c:'bons',id:nid,d:o.d,isNew:true},{op:'put',c:'meta',id:'counter',d:{last:mx+1},isNew:false});
+          for(const q of Q)if(q.c==='meta'&&q.id==='counter'&&q.d&&q.d.last<mx+1&&q!==Q[1])q.d={...q.d,last:mx+1};
+          saveQ();kv('S',S);notify();
+          note='Le numéro '+o.id+' était déjà pris : le bon a été enregistré sous le n° '+nid+'.';
+          alert(note);
+          continue;
+        }
+        Q.shift();saveQ();
+        note='Une modification hors ligne a été refusée par le serveur (code '+(e&&e.code)+').';
+        alert(note);
+      }
+    }
+  }finally{flushing=false}
+}
+window.addEventListener('online',()=>{if(sess)pull()});
 function mk(path){
   const p=path.split('/');
   if(p.length===2){const [c,id]=p;return{
@@ -669,8 +712,8 @@ function mk(path){
     async get(){return snap(c,id)},
     async set(d){await put(c,id,d,c==='bons'&&!(S[c]&&S[c][id]))},
     async update(d){await put(c,id,{...((S[c]&&S[c][id])||{}),...clone(d)},false)},
-    async delete(){const had=S[c]&&S[c][id];if(S[c])delete S[c][id];notify();try{await api('docs?collection=eq.'+encodeURIComponent(c)+'&id=eq.'+encodeURIComponent(id),{method:'DELETE',headers:{Prefer:'return=minimal'}})}catch(e){if(had!==undefined)(S[c]=S[c]||{})[id]=had;notify();throw e}},
-    async acquire(){await pull(true);if(!online)return{acquired:false};return{acquired:true}},
+    async delete(){const had=S[c]&&S[c][id];if(S[c])delete S[c][id];notify();try{await api('docs?collection=eq.'+encodeURIComponent(c)+'&id=eq.'+encodeURIComponent(id),{method:'DELETE',headers:{Prefer:'return=minimal'}})}catch(e){if(isNet(e)){Q.push({op:'del',c,id});saveQ();kv('S',S);status('Hors ligne : '+pendTxt(),'wa');return}if(had!==undefined)(S[c]=S[c]||{})[id]=had;notify();throw e}},
+    async acquire(){await pull(true);return{acquired:true}},
     onSnapshot(cb){const f=()=>cb(snap(c,id));lis.push(f);setTimeout(f,0);return()=>{lis=lis.filter(x=>x!==f)}}}}
   const c=p[0];
   return{doc(id){return mk(c+'/'+(id||('d'+Date.now().toString(36)+Math.random().toString(36).slice(2,6))))},
@@ -691,7 +734,7 @@ let readyP=(async()=>{
     try{await auth({email:$('lg_email').value.trim(),password:$('lg_pass').value},'password');sess.email=$('lg_email').value.trim();saveSess();await afterLogin()}
     catch(x){m.textContent=(x&&x.code===400)?'Email ou mot de passe incorrect.':((x&&x.msg)||'Connexion impossible. Vérifiez internet.')}};
   if(sess&&expired()){forceLogout()}
-  else if(sess){touch();try{await token();await afterLogin()}catch(e){if(sess){status('Hors ligne : données en cache','er');$('login').hidden=true;resolveLogin()}}}
+  else if(sess){touch();try{await token();await afterLogin()}catch(e){if(sess){status('Hors ligne : données en cache','er');$('login').hidden=true;schedule();resolveLogin()}}}
   else{showLogin();status('Non connecté','wa')}
 })();
 window.claude={use:async n=>{await readyP;await loginP;return n==='db'?db:n==='downloads'?dl:null}};
@@ -727,10 +770,11 @@ function render(){
     r.append(a,d);r.onclick=()=>openEdit(b);l.append(r);
   }
 }
+const svcNorm=t=>{t=(t||'').trim();return /^laboratoire$/i.test(t)?'LABORATOIRE':/^anatom\w* ?patholog\w*$/i.test(t)?'ANATOMIE PATHOLOGIQUE':t};
 function addDev(v={}){
   const r=el('div',{className:'dev'});
   const h=el('div',{className:'dh'}),n=el('span',{className:'num'});
-  const mk=(k,ph,cls)=>{const i=el('input',{placeholder:ph,value:v[k]||'',className:cls||''});i.dataset.k=k;i.setAttribute('aria-label',ph);return i};
+  const mk=(k,ph,cls)=>{const i=el('input',{placeholder:ph,value:k==='service'?svcNorm(v[k]):(v[k]||''),className:cls||''});i.dataset.k=k;i.setAttribute('aria-label',ph);if(k==='service')i.setAttribute('list','svcl');return i};
   const ins=[mk('designation','Désignation','de'),mk('marque','Marque'),mk('modele','Modèle'),mk('serie','N° série'),mk('inv','INV N°'),mk('service','Service')];
   ins[3].onchange=()=>{const k=ins[3].value.trim().toLowerCase();if(!k)return;
     const same=d=>(d.serie||'').trim().toLowerCase()===k;
@@ -792,21 +836,21 @@ function show(){
   say('fmsg','');$('tmsg').textContent='';renderTpl();$('tpl').value='';$('tdel').hidden=true;
   const e=!!editing;$('tplbox').hidden=e;$('addwrap').hidden=e;$('del').hidden=!e;$('del').textContent='Supprimer';
   $('devleg').textContent=e?'Appareil':'Appareils (un bon par ligne)';
-  $('pdf').hidden=$('xls').hidden=!e||!dl;$('chkw').hidden=$('pdf').hidden;$('save').hidden=false;$('save').textContent='Enregistrer';
+  $('pdf').hidden=$('xls').hidden=!e||!dl;$('chkw').hidden=$('pdf').hidden;$('share').hidden=$('pdf').hidden||!CANSHARE;$('save').hidden=false;$('save').textContent='Enregistrer';
 }
-function openNew(){
+function openNew(){curPlan=null;$('dwarn').hidden=true;
   editing=null;batch=[];$('form').reset();$('devs').textContent='';$('pieces').textContent='';
   show();
   const last=[...bons].sort((a,b)=>b.id.localeCompare(a.id))[0];
-  $('tech').value=last&&last.tech||'';$('debut').value=$('fin').value=today();
+  $('tech').value='KADIM Zakaria';$('debut').value=$('fin').value=today();
   addDev();
   document.querySelector('input[name=kind]:checked').dispatchEvent(new Event('change'));
 }
 function openEdit(b){
-  editing=b.id;batch=[b];$('form').reset();$('devs').textContent='';
+  curPlan=null;$('dwarn').hidden=true;editing=b.id;batch=[b];$('form').reset();$('devs').textContent='';
   show();fill(b,[...C,'kind','flags','pieces']);addDev(b);
 }
-function home(){$('pform').hidden=true;$('form').hidden=true;$('home').hidden=false;$('new').hidden=false;editing=null}
+function home(){curPlan=null;$('dwarn').hidden=true;$('pform').hidden=true;$('form').hidden=true;$('home').hidden=false;$('new').hidden=false;editing=null}
 async function withLock(fn){
   const ref=db.doc('meta/counter');
   const a=await ref.acquire({holder,ttlMs:8000});
@@ -828,7 +872,7 @@ $('form').onsubmit=async e=>{
         for(const dv of devs){const id=pad(n++),d={...v,...dv};try{await db.doc('bons/'+id).set(d)}catch(x){if(x&&x.code!=='unavailable'&&x.code!=='resource_exhausted')throw x;await new Promise(r=>setTimeout(r,1200));await db.doc('bons/'+id).set(d)}done.push({id,...d})}
       });
       batch=done;
-      $('save').hidden=true;$('pdf').hidden=$('xls').hidden=!dl;$('chkw').hidden=$('pdf').hidden;
+      $('save').hidden=true;$('pdf').hidden=$('xls').hidden=!dl;$('chkw').hidden=$('pdf').hidden;$('share').hidden=$('pdf').hidden||!CANSHARE;
       say('fmsg',done.length>1?done.length+' bons enregistrés ('+done[0].id+' → '+done[done.length-1].id+'). Téléchargez-les ci-dessus.':'Bon '+done[0].id+' enregistré.','k');
     }
   }catch(err){
@@ -1007,11 +1051,23 @@ const day=(s,n)=>{const d=new Date(s+'T12:00:00Z');d.setUTCDate(d.getUTCDate()+n
 const norm=x=>String(x||'').replace(/\s+/g,'').toLowerCase();
 function tab(p){$('plantools').hidden=!p;$('plans').hidden=!p;$('bonsview').hidden=p;$('tabP').setAttribute('aria-selected',p);$('tabB').setAttribute('aria-selected',!p)}
 $('tabP').onclick=()=>tab(true);$('tabB').onclick=()=>tab(false);
+let curPlan=null;
+$('debut').addEventListener('input',()=>dateWarn());$('debut').addEventListener('change',()=>dateWarn());$('fin').addEventListener('input',()=>dateWarn());$('fin').addEventListener('change',()=>dateWarn());
+function dateWarn(){
+  const w=$('dwarn');if(!curPlan){w.hidden=true;return}
+  const vs=(curPlan.visits||[]).filter(v=>v.du&&v.au),inV=d=>vs.some(v=>d>=v.du&&d<=v.au);
+  const out=[['début',$('debut').value],['fin',$('fin').value]].filter(([n,d])=>d&&!inV(d));
+  if(!vs.length||!out.length){w.hidden=true;return}
+  const d=out[0][1],ms=x=>Date.parse(x),dist=v=>d<v.du?ms(v.du)-ms(d):ms(d)-ms(v.au);
+  const v=[...vs].sort((a,b)=>dist(a)-dist(b))[0];
+  w.textContent='⚠ Attention : '+out.map(([n,x])=>'la date '+n+' ('+fr(x)+')').join(' et ')+(out.length>1?' sont':' est')+' hors période du planning. Période la plus proche : « Préventive '+(v.n||vs.indexOf(v)+1)+' » du '+fr(v.du)+' au '+fr(v.au)+'.';
+  w.hidden=false;
+}
 function fromPlan(p){
   openNew();
   fill({kind:'PREVENTIF',flags:['SC','TT'],organisme:p.organisme,adresse:p.adresse,marche:p.marche,panne:'Maintenance Preventive',resolution:'Voir Check-list :',tech:$('tech').value,pieces:[]},TF);
   $('devs').textContent='';(p.devices||[]).forEach(addDev);
-  $('tplbox').hidden=true;window.scrollTo(0,0);
+  $('tplbox').hidden=true;curPlan=p;dateWarn();window.scrollTo(0,0);
 }
 let ticking=false;
 async function tick(p,i){
@@ -1046,7 +1102,7 @@ function renderPlans(){
   }
 }
 let pedit=null,parmed;
-function pf(l,k,v,cls,type){const L=el('label',{className:cls||''}),i=el('input',{type:type||'text',value:v==null?'':v});i.dataset.k=k;L.append(document.createTextNode(l),i);return L}
+function pf(l,k,v,cls,type){const L=el('label',{className:cls||''}),i=el('input',{type:type||'text',value:v==null?'':v});i.dataset.k=k;if(k==='service'){i.setAttribute('list','svcl');i.value=svcNorm(i.value)}L.append(document.createTextNode(l),i);return L}
 function pdev(v={}){
   const r=el('div',{className:'dev'}),h=el('div',{className:'dh'}),x=el('button',{type:'button',className:'x',textContent:'Retirer'});x.onclick=()=>r.remove();
   h.append(el('b',{textContent:'Appareil'}),x);
@@ -1091,6 +1147,15 @@ $('p_del').onclick=async()=>{
   try{await db.doc('plannings/'+pedit.id).delete();home();$('new').hidden=false}catch(err){$('pmsg').textContent="La suppression n'a pas abouti. Réessayez."}
 };
 $('pdf').onclick=()=>{if(!window.jspdf){say('fmsg',"Le module PDF n'a pas chargé. Rechargez la page.",'e');return}const l=current();give(fileBase(l)+'.pdf',makePdf(l))};
+const CANSHARE=(()=>{try{return !!navigator.canShare&&navigator.canShare({files:[new File(['x'],'a.pdf',{type:'application/pdf'})]})}catch(e){return false}})();
+$('share').onclick=async()=>{
+  if(!window.jspdf){say('fmsg',"Le module PDF n'a pas chargé. Rechargez la page.",'e');return}
+  const l=current(),name=fileBase(l)+'.pdf';
+  try{const f=new File([makePdf(l)],name,{type:'application/pdf'});
+    if(!navigator.canShare({files:[f]})){give(name,f);return}
+    await navigator.share({files:[f],title:'Bon d\'intervention '+fileBase(l)})}
+  catch(e){if(!e||e.name!=='AbortError')say('fmsg',"Le partage n'a pas fonctionné. Utilisez « Télécharger en PDF ».",'e')}
+};
 $('xls').onclick=async()=>{if(!window.JSZip){say('fmsg',"Le module Excel n'a pas chargé. Rechargez la page.",'e');return}
   const l=current();let f;try{f=await makeXlsx(l)}catch(e){say('fmsg',"Le fichier Excel n'a pas pu être préparé. Utilisez le PDF.",'e');return}give(fileBase(l)+'.xlsx',f)};
 let armed;
