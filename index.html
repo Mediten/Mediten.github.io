@@ -131,6 +131,13 @@ body{margin:0}
       <label>Mois<input type="month" id="fm"></label>
       <label class="ck" id="fsw"><input type="checkbox" id="fs">Sans scan</label>
     </div>
+    <details id="impd" hidden><summary>Importer des scans en lot</summary>
+      <p class="sub">Choisissez les fichiers ou un dossier de scans. Un fichier nommé 0000204.pdf est rattaché au bon 0000204. Les autres sont reconnus grâce à vos fichiers Excel (nom du fichier et du dossier). Un bon qui a déjà un scan n'est pas modifié.</p>
+      <div class="checks"><button type="button" id="impb">Choisir des fichiers</button><button type="button" id="impdir">Choisir un dossier</button></div>
+      <input type="file" id="impf" accept="application/pdf,image/*" multiple hidden>
+      <input type="file" id="impfd" webkitdirectory multiple hidden>
+      <div class="msg" id="impst" role="status"></div><div id="impres"></div>
+    </details>
     <div class="list" id="list"><div class="empty">Chargement du registre…</div></div>
     <div class="msg e" id="hmsg" role="status"></div>
     <div><button id="csv" disabled>Exporter le registre (.csv)</button></div>
@@ -1585,9 +1592,46 @@ $('rxls').onclick=async()=>{
   catch(e){say('rmsg',"Le fichier Excel n'a pas pu être préparé.",'e')}
 };
 function col2(i){let t='';i++;while(i>0){const m=(i-1)%26;t=String.fromCharCode(65+m)+t;i=Math.floor((i-1)/26)}return t}
+
+/* import de scans en lot */
+const SCANMAP={"chr beni mellal/rapport tp 1020 02-2026.pdf": ["0000204"], "chr beni mellal/rapport tp 1020 05-2026.pdf": ["0000209"], "chr beni mellal/rapport tp 1020 08-2026.pdf": ["0000222"], "chr beni mellal/rapport leica coloration 02-2026.pdf": ["0000205"], "chr beni mellal/rapport leica coloration 05-2026.pdf": ["0000210"], "chr beni mellal/rapport leica coloration 08-2026.pdf": ["0000219"], "chr beni mellal/rapport chemfast 02-2026.pdf": ["0000206"], "chr beni mellal/rapport chemfast 05-2026.pdf": ["0000211"], "chr beni mellal/rapport chemfast 08-2026.pdf": ["0000220"], "chr beni mellal/rapport bio optica 02-2026.pdf": ["0000207"], "chr beni mellal/rapport bio optica 05-2026.pdf": ["0000212"], "chr beni mellal/rapport bio optica 08-2026.pdf": ["0000221"], "chr beni mellal/rapport tes valida 02-2026.pdf": ["0000208"], "chr beni mellal/rapport tes valida 05-2026.pdf": ["0000213"], "chr beni mellal/rapport tes valida 08-2026.pdf": ["0000218"], "chp nador/nador sysmex sx-500i 10-09-26.pdf": ["0000243"], "chu al hoceima/ah bd phoenix spec nephelometer 09-09-26.pdf": ["0000234"], "chu al hoceima/ah leica rm 2245-02 11-09-26.pdf": ["0000237"], "chu al hoceima/ah bd pheonix m50 09-09-26.pdf": ["0000238"], "chu al hoceima/ah as et-107-1 11-09-26.pdf": ["0000231"], "chu al hoceima/ah as av-017 09-09-26.pdf": ["0000232"], "chu al hoceima/ah as av-017  09-09-26.pdf": ["0000235"], "chu al hoceima/ah leica dm2500-po 10-09-26.pdf": ["0000236"], "chu al hoceima/ah leica tp 1020  11-09-26.pdf": ["0000228"], "chu al hoceima/ah leica cm1850uv-1-1 10-09-26.pdf": ["0000233"], "chu al hoceima/ah leica rm2245 10-09-26.pdf": ["0000229"], "chu al hoceima/ah leica dm2500-bino 10-09-26.pdf": ["0000230"], "chu ibn rochd/rapport lbk6 03-2026.pdf": ["0000201"], "chu ibn rochd/rapport lbk6 06-2026.pdf": ["0000202"], "chu ibn rochd/rapport lbk6 09-2026.pdf": ["0000248"], "chu 20 aout/rapport 445bh 03-2026.pdf": ["0000274"], "chu 20 aout/rapport 445bh 06-2026.pdf": ["0000276"], "chu 20 aout/rapport 445bh 09-2026.pdf": ["0000250"], "chu 20 aout/rapport 628bh 03-2026.pdf": ["0000272"], "chu 20 aout/rapport 628bh 06-2026.pdf": ["0000277"], "chu 20 aout/rapport 628bh 09-2026.pdf": ["0000251"], "chu 20 aout/rapport 118bg 03-2026.pdf": ["0000273"], "chu 20 aout/rapport 118bg 06-2026.pdf": ["0000275"], "chu 20 aout/rapport 118bg 09-2026.pdf": ["0000249"], "chu al hoceima/25-12-2025 leica tp1020.pdf": ["0000295"]};
+const lc=t=>String(t||'').trim().toLowerCase();
+function scanTarget(f){
+  const rel=(f.webkitRelativePath||f.name).replace(/\\/g,'/').split('/'),fn=lc(rel[rel.length-1]),fo=lc(rel[rel.length-2]||''),base=fn.replace(/\.[a-z0-9]+$/,'');
+  if(/^\d{7}$/.test(base))return [base];
+  let l=SCANMAP[fo+'/'+fn];
+  if(!l){const c=Object.keys(SCANMAP).filter(k=>k.endsWith('/'+fn));if(c.length===1)l=SCANMAP[c[0]]}
+  if(!l){const m=fn.match(/(?:^|\D)(\d{7})(?:\D|$)/);if(m)l=[m[1]]}
+  return l||[];
+}
+async function runImport(list){
+  const out=$('impres'),st=$('impst');out.textContent='';
+  const files=list.filter(f=>f.type==='application/pdf'||/^image\//.test(f.type)||/\.pdf$/i.test(f.name));
+  if(!files.length){st.textContent='Aucun PDF ou image trouvé.';return}
+  let ok=0,had=0;const todo=[];
+  const note=(t,cls)=>out.append(el('div',{className:'st '+(cls||''),textContent:t}));
+  for(const f of files){
+    const t=scanTarget(f);
+    if(t.length!==1){todo.push(f.name+' : '+(t.length?'plusieurs bons ('+t.join(', ')+'), à diviser avant import':'non reconnu'));continue}
+    const b=bons.find(x=>x.id===t[0]);
+    if(!b){todo.push(f.name+' : le bon '+t[0]+" n'existe pas");continue}
+    if(b.scan){had++;continue}
+    st.textContent='Envoi '+(ok+1)+' / '+files.length+' : '+f.name+'…';
+    try{
+      const bl=await shrink(f.type?f:new Blob([f],{type:'application/pdf'})),ext=EXT[bl.type]||(/\.pdf$/i.test(f.name)?'pdf':'bin'),path=b.id+'.'+ext;
+      await sto.upload(path,bl.type?bl:new Blob([bl],{type:'application/pdf'}));
+      await db.doc('bons/'+b.id).update({scan:path,scanAt:new Date().toISOString()});ok++;
+    }catch(e){todo.push(f.name+' : '+(netErr(e)?'connexion perdue, relancez pour continuer':((e&&e.msg)||'erreur')));if(netErr(e))break}
+  }
+  st.textContent=ok+' scan'+(ok>1?'s':'')+' rattaché'+(ok>1?'s':'')+(had?', '+had+' déjà présent'+(had>1?'s':''):'')+(todo.length?', '+todo.length+' à vérifier':'')+'.';
+  todo.slice(0,100).forEach(t=>note(t,'late'));
+}
+$('impb').onclick=()=>$('impf').click();$('impdir').onclick=()=>$('impfd').click();
+$('impf').onchange=e=>{const l=[...e.target.files];e.target.value='';runImport(l)};
+$('impfd').onchange=e=>{const l=[...e.target.files];e.target.value='';runImport(l)};
 (async()=>{
   [db,dl,sto]=await Promise.all([claude.use('db'),claude.use('downloads'),Promise.resolve(claude.use('storage')).catch(()=>null)]);
-  if(!sto)$('fsw').hidden=true;
+  if(!sto)$('fsw').hidden=true;$('impd').hidden=!sto;
   if(!db){$('list').firstElementChild&&($('list').firstElementChild.textContent='Le registre est disponible quand vous ouvrez cette page connecté à Claude.');return}
   const t=setTimeout(()=>say('hmsg',"Le registre ne répond pas encore. Vérifiez la connexion.",'e'),10000);
   const fail=()=>{clearTimeout(t);say('hmsg',"Le registre n'est pas accessible pour le moment.",'e')};
