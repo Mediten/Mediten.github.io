@@ -846,13 +846,14 @@ function addDev(v={}){
   const h=el('div',{className:'dh'}),n=el('span',{className:'num'});
   const mk=(k,ph,cls)=>{const i=el('input',{placeholder:ph,value:k==='service'?svcNorm(v[k]):(v[k]||''),className:cls||''});i.dataset.k=k;i.setAttribute('aria-label',ph);if(k==='service')i.setAttribute('list','svcl');return i};
   const ins=[mk('designation','Désignation','de'),mk('marque','Marque'),mk('modele','Modèle'),mk('serie','N° série'),mk('inv','INV N°'),mk('service','Service')];
+  const mi=editing?null:mk('marche','Marché N° (si différent)');
   ins[3].onchange=()=>{const k=ins[3].value.trim().toLowerCase();if(!k)return;
     const same=d=>(d.serie||'').trim().toLowerCase()===k;
     const old=bons.filter(same).sort((a,b)=>b.id.localeCompare(a.id))[0]||plans.flatMap(p=>p.devices||[]).find(same);
     if(old)for(const i of ins)if(!i.value)i.value=old[i.dataset.k]||''};
   const x=el('button',{type:'button',textContent:'×'});x.setAttribute('aria-label','Retirer cet appareil');
   x.onclick=()=>{if($('devs').children.length>1){r.remove();nums()}};x.hidden=!!editing;
-  h.append(n,x);r.append(h,...ins);$('devs').append(r);nums();
+  h.append(n,x);r.append(h,...ins);if(mi)r.append(mi);$('devs').append(r);nums();
 }
 function nums(){
   const rows=[...$('devs').children],n0=nextFor(bons,counter);
@@ -940,7 +941,7 @@ $('form').onsubmit=async e=>{
         let n=nextFor(list,c);
         await ref.set({...c,last:n+devs.length-1});
         const vis=visTag(v);
-        for(const dv of devs){const id=pad(n++),d={...v,...dv,...vis};try{await db.doc('bons/'+id).set(d)}catch(x){if(x&&x.code!=='unavailable'&&x.code!=='resource_exhausted')throw x;await new Promise(r=>setTimeout(r,1200));await db.doc('bons/'+id).set(d)}done.push({id,...d})}
+        for(const dv of devs){const id=pad(n++),d={...v,...dv,...vis};if(!d.marche)d.marche=v.marche||'';try{await db.doc('bons/'+id).set(d)}catch(x){if(x&&x.code!=='unavailable'&&x.code!=='resource_exhausted')throw x;await new Promise(r=>setTimeout(r,1200));await db.doc('bons/'+id).set(d)}done.push({id,...d})}
       });
       batch=done;
       $('save').hidden=true;scanUI();$('pdf').hidden=$('xls').hidden=!dl;$('chkw').hidden=$('pdf').hidden;$('share').hidden=$('pdf').hidden||!CANSHARE;
@@ -1138,8 +1139,8 @@ function dateWarn(){
 }
 function fromPlan(p){
   openNew();
-  fill({kind:'PREVENTIF',flags:['SC','TT'],organisme:p.organisme,adresse:p.adresse,marche:p.marche,panne:'Maintenance Preventive',resolution:'Voir Check-list :',tech:$('tech').value,pieces:[]},TF);
-  $('devs').textContent='';(p.devices||[]).forEach(addDev);
+  fill({kind:'PREVENTIF',flags:['SC','TT'],organisme:p.organisme,adresse:p.adresse,marche:(p.devices||[]).length&&(p.devices||[]).every(d=>d.marche)?'':p.marche,panne:'Maintenance Preventive',resolution:'Voir Check-list :',tech:$('tech').value,pieces:[]},TF);
+  $('devs').textContent='';(p.devices||[]).forEach(d=>addDev({...d,marche:d.marche&&d.marche!==p.marche?d.marche:''}));
   $('tplbox').hidden=true;curPlan=p;dateWarn();window.scrollTo(0,0);
 }
 let ticking=false;
@@ -1155,7 +1156,7 @@ function renderPlans(){
   const t=today();
   for(const p of [...plans].sort((a,b)=>(a.organisme||'').localeCompare(b.organisme||''))){
     const c=el('section',{className:'plan'}),hd=el('div',{});
-    hd.append(el('h2',{textContent:p.organisme||''}),el('p',{textContent:'Marché N° '+(p.marche||'')}));
+    hd.append(el('h2',{textContent:p.organisme||''}),el('p',{textContent:'Marché N° '+marchesOf(p)}));
     const vs=el('div',{className:'visits'});
     (p.visits||[]).forEach((v,i)=>{
       const made=new Set(bons.filter(b=>(b.kind||'PREVENTIF')==='PREVENTIF'&&b.debut>=day(v.du,-7)&&b.debut<=day(v.au,14)).map(b=>norm(b.serie)));
@@ -1168,7 +1169,7 @@ function renderPlans(){
     const pa=el('div',{className:'pa'}),de=el('details',{open:open.has(p.id)}),ul=el('ul',{});de.dataset.id=p.id;
     const k=(p.devices||[]).length;
     de.append(el('summary',{textContent:k+(k>1?' appareils':' appareil')}),ul);
-    for(const d of p.devices||[])ul.append(el('li',{textContent:[d.designation,d.marque,d.modele,'SN '+d.serie,'INV '+d.inv].filter(Boolean).join(' · ')}));
+    for(const d of p.devices||[])ul.append(el('li',{textContent:[d.designation,d.marque,d.modele,'SN '+d.serie,'INV '+d.inv,d.marche&&'Marché '+d.marche].filter(Boolean).join(' · ')}));
     const go=el('button',{type:'button',className:'p',textContent:k>1?'Faire les '+k+' bons':'Faire le bon',disabled:!ready});go.onclick=()=>fromPlan(p);
     const ed=el('button',{type:'button',textContent:'Modifier'});ed.onclick=()=>openPlan(p);
     pa.append(ed,go);c.append(hd,vs,de,pa);box.append(c);
@@ -1179,7 +1180,7 @@ function pf(l,k,v,cls,type){const L=el('label',{className:cls||''}),i=el('input'
 function pdev(v={}){
   const r=el('div',{className:'dev'}),h=el('div',{className:'dh'}),x=el('button',{type:'button',className:'x',textContent:'Retirer'});x.onclick=()=>r.remove();
   h.append(el('b',{textContent:'Appareil'}),x);
-  r.append(h,pf('Désignation','designation',v.designation,'de'),pf('Marque','marque',v.marque),pf('Modèle','modele',v.modele),pf('N° série','serie',v.serie),pf('INV N°','inv',v.inv),pf('Service','service',v.service));
+  r.append(h,pf('Désignation','designation',v.designation,'de'),pf('Marque','marque',v.marque),pf('Modèle','modele',v.modele),pf('N° série','serie',v.serie),pf('INV N°','inv',v.inv),pf('Service','service',v.service),pf('Marché N° (si différent)','marche',v.marche),pf('AO N° (si différent)','ao',v.ao),pf('Lot (si différent)','lot',v.lot));
   $('p_devs').append(r);
 }
 function pvis(v={}){
@@ -1207,7 +1208,7 @@ $('pform').onsubmit=async e=>{
   if(!org||!mar){m.textContent="Indiquez l'organisme et le numéro de marché.";return}
   const visits=getp('p_vis').filter(v=>v.du&&v.au).map(v=>{const o={du:v.du,au:v.au,fait:!!v.fait};const n=parseInt(v.n,10);if(n>0)o.n=n;return o});
   if(getp('p_vis').some(v=>(v.du||v.au)&&!(v.du&&v.au))){m.textContent='Chaque visite doit avoir une date de début et une date de fin.';return}
-  const devices=getp('p_devs').filter(d=>d.designation||d.modele||d.serie).map(({designation,marque,modele,serie,inv,service})=>({designation,marque,modele,serie,inv,service}));
+  const devices=getp('p_devs').filter(d=>d.designation||d.modele||d.serie).map(({designation,marque,modele,serie,inv,service,marche,ao,lot})=>{const o={designation,marque,modele,serie,inv,service};if(marche)o.marche=marche;if(ao)o.ao=ao;if(lot)o.lot=lot;return o});
   const id=pedit?pedit.id:'p'+Date.now().toString(36);
   $('p_save').disabled=true;
   try{await db.doc('plannings/'+id).set({organisme:org,marche:mar,ao:$('p_ao').value.trim(),lot:$('p_lot').value.trim(),fin:$('p_fin').value,adresse:$('p_adr').value.trim(),devices,visits});home();$('new').hidden=false}
@@ -1302,6 +1303,8 @@ function slotOf(b,vs){
   const n=[...w].sort((a,c)=>dist(a)-dist(c))[0];return dist(n)<=45?n.n:0;
 }
 function visTag(v){if(curPlan&&v.kind==='PREVENTIF'){const n=slotOf({debut:v.debut},visitsOf(curPlan));return n?{visit:n}:{}}return {}}
+const devM=(p,d)=>(d&&d.marche)||p.marche||'';
+const marchesOf=p=>{const l=[...new Set((p.devices||[]).map(d=>d.marche).filter(Boolean))];return l.length?(((p.devices||[]).some(d=>!d.marche)&&p.marche?[p.marche,...l]:l).join(' · ')):(p.marche||'')};
 const byOrg=(a,b)=>(a.organisme||'').localeCompare(b.organisme||'');
 const byDate=(a,b)=>(a.debut||'').localeCompare(b.debut||'')||a.id.localeCompare(b.id);
 function etatRows(p,vs){
@@ -1309,7 +1312,7 @@ function etatRows(p,vs){
     const cells={};
     for(const b of bons){
       if((b.kind||'PREVENTIF')!=='PREVENTIF')continue;
-      if(b.marche&&p.marche&&nz(b.marche)!==nz(p.marche))continue;
+      if(b.marche&&devM(p,d)&&nz(b.marche)!==nz(devM(p,d)))continue;
       if(!sameDev(b,d,p.organisme))continue;
       (cells[slotOf(b,vs)]=cells[slotOf(b,vs)]||[]).push(b);
     }
@@ -1334,12 +1337,13 @@ function curGroups(){
   return groups;
 }
 const one=t=>String(t||'').replace(/\s*\n\s*/g,' / ');
-function devCell(d,org,showOrg){
+function devCell(d,org,showOrg,mar){
   const td=el('td',{className:'dv'}),a=el('button',{type:'button',className:'nb dn',textContent:d.designation||d.modele||'—',title:"Historique de l'appareil"});
   a.onclick=()=>openHist({...d,organisme:org},'home');
   td.append(a);
   const l1=[d.marque,d.modele].filter(Boolean).join(' '),l2=[d.serie&&'SN '+one(d.serie),d.inv&&'INV '+one(d.inv)].filter(Boolean).join(' · ');
   if(l1)td.append(el('small',{textContent:l1}));if(l2)td.append(el('small',{textContent:l2}));
+  if(mar)td.append(el('small',{textContent:'Marché '+mar}));
   if(showOrg&&org)td.append(el('small',{textContent:org}));
   return td;
 }
@@ -1370,12 +1374,12 @@ function renderReg(){
       const hasX=rows.some(r=>r.cells[0]);
       const tb=mkTable(['Appareil',...vs.map(v=>'Préventive N° '+v.n+'\n'+fr(v.du).slice(0,5)+' → '+fr(v.au).slice(0,5)),...(hasX?['Hors période']:[])]);
       for(const r of rows){
-        const tr=el('tr',{});tr.append(devCell(r.d,p.organisme));
+        const tr=el('tr',{});tr.append(devCell(r.d,p.organisme,false,r.d.marche&&r.d.marche!==p.marche?r.d.marche:''));
         for(const v of vs)tr.append(bonCell(r.cells[v.n],stOf(v)));
         if(hasX)tr.append(bonCell(r.cells[0]));
         tb.append(tr);
       }
-      box.append(regSec(p.organisme||'',['Marché N° '+(p.marche||''),p.ao&&'AO '+p.ao,p.lot&&'lot '+p.lot,p.fin&&'fin de marché '+fr(p.fin)].filter(Boolean).join(' · '),tb));
+      box.append(regSec(p.organisme||'',['Marché N° '+marchesOf(p),p.ao&&'AO '+p.ao,p.lot&&'lot '+p.lot,p.fin&&'fin de marché '+fr(p.fin)].filter(Boolean).join(' · '),tb));
     }
   }else{
     const groups=curGroups(),N=Math.max(4,...groups.flatMap(g=>g.rows.map(r=>r.list.length)));
@@ -1386,11 +1390,11 @@ function renderReg(){
       const heads=['Appareil'];for(let k=1;k<=N;k++)heads.push('Curative N° '+k);
       const tb=mkTable(heads);
       for(const r of rows){
-        const tr=el('tr',{});tr.append(devCell(r.d,r.org||g.org,!g.p));
+        const tr=el('tr',{});tr.append(devCell(r.d,r.org||g.org,!g.p,g.p&&r.d.marche?r.d.marche:''));
         for(let k=0;k<N;k++)tr.append(bonCell(r.list[k]?[r.list[k]]:null));
         tb.append(tr);
       }
-      box.append(regSec(g.p?g.org||'':g.org,g.p?['Marché N° '+(g.p.marche||''),g.p.fin&&'fin de marché '+fr(g.p.fin)].filter(Boolean).join(' · '):'',tb));
+      box.append(regSec(g.p?g.org||'':g.org,g.p?['Marché N° '+marchesOf(g.p),g.p.fin&&'fin de marché '+fr(g.p.fin)].filter(Boolean).join(' · '):'',tb));
     }
   }
   if(!n)box.append(el('div',{className:'empty',textContent:plans.length?'Rien ne correspond à cette recherche.':'Aucun planning pour le moment.'}));
@@ -1401,7 +1405,7 @@ function fillOrgs(){
   for(const b of bons){const k=nz(b.organisme);if(k&&!m.has(k))m.set(k,b.organisme)}
   fo.textContent='';fo.add(new Option('Tous',''));[...m].sort((a,b)=>a[1].localeCompare(b[1])).forEach(([k,v])=>fo.add(new Option(v,k)));fo.value=m.has(k1)?k1:'';
   const ro=$('ro'),k2=ro.value;ro.textContent='';ro.add(new Option('Tous',''));
-  [...plans].sort(byOrg).forEach(p=>ro.add(new Option((p.organisme||'')+' · '+(p.marche||''),p.id)));ro.value=plans.some(p=>p.id===k2)?k2:'';
+  [...plans].sort(byOrg).forEach(p=>ro.add(new Option((p.organisme||'')+' · '+marchesOf(p),p.id)));ro.value=plans.some(p=>p.id===k2)?k2:'';
 }
 ['fk','fo','fm','fs'].forEach(i=>$(i).onchange=render);$('fm').oninput=render;
 $('rq').oninput=renderReg;$('ro').onchange=renderReg;
@@ -1542,13 +1546,14 @@ $('rxls').onclick=async()=>{
     for(const p of ps){
       const vs=visitsOf(p),rr=etatRows(p,vs),r0=rows.length+1;if(!rr.length)continue;
       rr.forEach((r,i)=>{
-        const row=[i?'':p.marche||'',i?'':p.ao||'',i?'':p.organisme||'',p.lot||'',r.d.designation||'',r.d.marque||'',r.d.modele||'',r.d.serie||'',r.d.inv||''];
+        const multi=new Set((p.devices||[]).map(x=>x.marche).filter(Boolean)).size>0;
+        const row=[multi||!i?devM(p,r.d):'',multi||!i?r.d.ao||p.ao||'':'',i?'':p.organisme||'',r.d.lot||p.lot||'',r.d.designation||'',r.d.marque||'',r.d.modele||'',r.d.serie||'',r.d.inv||''];
         for(let k=1;k<=N;k++){const v=vs.find(x=>x.n===k),l=r.cells[k];row.push(!i&&v?winTxt(v):'',lnk(l),l?l.map(b=>fr(b.debut)).join(' / '):'')}
         row.push(i?'':p.fin?fr(p.fin):'');rows.push(row);
       });
       const r1=rows.length;
       for(let k=1;k<=N;k++){const v=vs.find(x=>x.n===k),c=9+(k-1)*3;if(v&&r1>r0)merges.push(col2(c)+r0+':'+col2(c)+r1)}
-      if(r1>r0){['A','B','C'].forEach(c=>merges.push(c+r0+':'+c+r1));merges.push(col2(9+N*3)+r0+':'+col2(9+N*3)+r1)}
+      if(r1>r0){(rr.some(x=>x.d.marche)?['C']:['A','B','C']).forEach(c=>merges.push(c+r0+':'+c+r1));merges.push(col2(9+N*3)+r0+':'+col2(9+N*3)+r1)}
     }
     widths=[12,14,22,6,30,14,16,18,14,...Array(N).fill(0).flatMap(()=>[20,12,14]),14];name='Etat';file='ETAT_DE_MARCHE';
   }else{
@@ -1559,11 +1564,11 @@ $('rxls').onclick=async()=>{
     for(const g of gs){
       const r0=rows.length+1;if(!g.rows.length)continue;
       g.rows.forEach((r,i)=>{
-        const row=[i?'':g.p?g.p.marche||'':'',i?'':r.org||g.org||'',r.d.designation||'',r.d.marque||'',r.d.modele||'',r.d.serie||'',r.d.inv||''];
+        const row=[g.p&&(!i||g.rows.some(x=>x.d.marche))?devM(g.p,r.d):'',i?'':r.org||g.org||'',r.d.designation||'',r.d.marque||'',r.d.modele||'',r.d.serie||'',r.d.inv||''];
         for(let k=0;k<N;k++){const b=r.list[k];row.push(b?{u:BASE+'#bon='+b.id,t:b.id}:'',b?fr(b.debut):'')}
         row.push(i?'':g.p&&g.p.fin?fr(g.p.fin):'');rows.push(row);
       });
-      const r1=rows.length;if(r1>r0&&g.p){['A','B'].forEach(c=>merges.push(c+r0+':'+c+r1));merges.push(col2(7+N*2)+r0+':'+col2(7+N*2)+r1)}
+      const r1=rows.length;if(r1>r0&&g.p){(g.rows.some(x=>x.d.marche)?['B']:['A','B']).forEach(c=>merges.push(c+r0+':'+c+r1));merges.push(col2(7+N*2)+r0+':'+col2(7+N*2)+r1)}
     }
     widths=[12,24,30,14,16,18,14,...Array(N*2).fill(0).map((_,i)=>i%2?14:13),14];name='Etat Curative';file='REGISTRE_CURATIVE';
   }
