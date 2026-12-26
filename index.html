@@ -1598,7 +1598,7 @@ const SCANMAP={"chr beni mellal/rapport tp 1020 02-2026.pdf": ["0000204"], "chr 
 const lc=t=>String(t||'').trim().toLowerCase();
 function scanTarget(f){
   const rel=(f.webkitRelativePath||f.name).replace(/\\/g,'/').split('/'),fn=lc(rel[rel.length-1]),fo=lc(rel[rel.length-2]||''),base=fn.replace(/\.[a-z0-9]+$/,'');
-  if(/^\d{7}(-[a-z])?$/.test(base))return [base.toUpperCase()];
+  if(/^(\d{7}(-[a-z])?|sn-\d+)$/.test(base))return [base.toUpperCase()];
   let l=SCANMAP[fo+'/'+fn];
   if(!l){const c=Object.keys(SCANMAP).filter(k=>k.endsWith('/'+fn));if(c.length===1)l=SCANMAP[c[0]]}
   if(!l){const m=fn.match(/(?:^|\D)(\d{7}(?:-[a-z])?)(?:\D|$)/);if(m)l=[m[1].toUpperCase()]}
