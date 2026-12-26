@@ -111,6 +111,7 @@ body{margin:0}
 #lg_form{width:100%;max-width:340px;display:flex;flex-direction:column;gap:12px}
 #lg_form h2{margin:0}#lg_form p{margin:0;opacity:.75}#lg_form label{display:flex;flex-direction:column;gap:4px;font-size:13px}
 #lg_form input{font:inherit;padding:9px 10px;border:1px solid #8888;border-radius:6px;background:transparent;color:inherit}
+body.ro #del,body.ro #newplan,body.ro #scanadd,body.ro #scanrm,body.ro #impd,body.ro #tdel,body.ro #tsave,body.ro #p_addv,body.ro #p_addd,body.ro #p_del{display:none!important}
 #lg_form button{font:inherit;padding:10px;border-radius:6px;border:0;background:#0a58a8;color:#fff;cursor:pointer}
 </style>
 <div class="wrap">
@@ -687,6 +688,7 @@ try{sess=JSON.parse(localStorage.getItem('mediten_sess')||'null')}catch(e){}
 const saveSess=()=>{try{sess?localStorage.setItem('mediten_sess',JSON.stringify(sess)):localStorage.removeItem('mediten_sess')}catch(e){}};
 const idb=()=>new Promise((res,rej)=>{const r=indexedDB.open('mediten-sav-sb',1);r.onupgradeneeded=()=>r.result.createObjectStore('kv');r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)});
 async function kv(k,v){try{const d=await idb();return await new Promise((res,rej)=>{const t=d.transaction('kv',v===undefined?'readonly':'readwrite'),s=t.objectStore('kv');const q=v===undefined?s.get(k):s.put(v,k);t.oncomplete=()=>res(q.result);t.onerror=()=>rej(t.error)})}catch(e){}}
+const OWNER='t.bouzara@gmail.com';window.CANEDIT=()=>String((sess&&sess.email)||'').trim().toLowerCase()===OWNER;
 function status(t,c){const s=document.querySelector('#usbbar .st');if(s){s.textContent=t;s.className='st '+(c||'')}}
 function notify(){lis.forEach(l=>l())}
 async function auth(body,grant){
@@ -830,13 +832,17 @@ const today=()=>{const d=new Date();return new Date(d-d.getTimezoneOffset()*6e4)
 const fr=s=>s?s.split('-').reverse().join('/'):'';
 const nz=x=>String(x||'').toLowerCase().replace(/[^a-z0-9]/g,'');
 const pad=n=>String(n).padStart(7,'0');
+const snLast=b=>/^\d/.test(b.id)?0:1;
+const RO=()=>!(window.CANEDIT&&window.CANEDIT());
+function lockForm(f,on){f.querySelectorAll('input:not([type=hidden]):not([type=file]),select,textarea').forEach(e=>{if(on){if(!e.disabled){e.disabled=true;e.dataset.ro='1'}}else if(e.dataset.ro){e.disabled=false;delete e.dataset.ro}})}
 const nextFor=(list,c)=>{let m=Number(c.last)||0;for(const b of list)if(/^\d+$/.test(b.id))m=Math.max(m,+b.id);return m+1};
 const say=(id,t,k)=>{const e=$(id);e.textContent=t;e.className='msg '+(k||'')};
 const el=(tag,props)=>Object.assign(document.createElement(tag),props);
 function render(){
+  document.body.classList.toggle('ro',RO());
   const q=$('q').value.trim().toLowerCase(),l=$('list');
   const fk=$('fk').value,fo=$('fo').value,fm=$('fm').value,fs=$('fs').checked;
-  const rows=bons.filter(b=>(!fk||(b.kind||'PREVENTIF')===fk)&&(!fo||nz(b.organisme)===fo)&&(!fm||(b.debut||'').startsWith(fm))&&(!fs||!b.scan)).filter(b=>!q||[b.id,b.organisme,b.service,b.serie,b.inv,b.marche,b.designation,b.modele,b.marque,fr(b.debut)].join(' ').toLowerCase().includes(q)).sort((a,b)=>b.id.localeCompare(a.id));
+  const rows=bons.filter(b=>(!fk||(b.kind||'PREVENTIF')===fk)&&(!fo||nz(b.organisme)===fo)&&(!fm||(b.debut||'').startsWith(fm))&&(!fs||!b.scan)).filter(b=>!q||[b.id,b.organisme,b.service,b.serie,b.inv,b.marche,b.designation,b.modele,b.marque,fr(b.debut)].join(' ').toLowerCase().includes(q)).sort((a,b)=>snLast(a)-snLast(b)||b.id.localeCompare(a.id));
   l.textContent='';
   if(!rows.length){l.append(el('div',{className:'empty',textContent:bons.length?'Aucun bon ne correspond à cette recherche ou à ces filtres.':'Aucun bon pour le moment. Cliquez sur « Nouvelle intervention ».'}));return}
   for(const b of rows){
@@ -912,6 +918,7 @@ function renderTpl(){
   s.value=opts.has(keep)?keep:'';
 }
 function show(){
+  lockForm($('form'),false);
   $('home').hidden=true;$('form').hidden=false;$('new').hidden=true;window.scrollTo(0,0);
   say('fmsg','');$('tmsg').textContent='';renderTpl();$('tpl').value='';$('tdel').hidden=true;
   const e=!!editing;$('tplbox').hidden=e;$('addwrap').hidden=e;$('del').hidden=!e;$('del').textContent='Supprimer';
@@ -929,6 +936,7 @@ function openNew(){curPlan=null;$('dwarn').hidden=true;
 function openEdit(b){
   curPlan=null;$('dwarn').hidden=true;editing=b.id;batch=[b];$('form').reset();$('devs').textContent='';
   show();fill(b,[...C,'kind','flags','pieces']);addDev(b);scanUI();
+  if(RO()){lockForm($('form'),true);$('save').hidden=true}
 }
 function home(){$('hv').hidden=true;curPlan=null;$('dwarn').hidden=true;$('pform').hidden=true;$('form').hidden=true;$('home').hidden=false;$('new').hidden=false;editing=null}
 async function withLock(fn){
@@ -1203,12 +1211,14 @@ function pvis(v={}){
   $('p_vis').append(r);
 }
 function openPlan(p){
+  lockForm($('pform'),false);
   pedit=p||null;$('pmsg').textContent='';$('p_del').hidden=!p;$('p_del').textContent='Supprimer';
   $('ptitle').textContent=p?'Modifier le planning':'Nouveau planning';
   $('p_org').value=p?p.organisme||'':'';$('p_marche').value=p?p.marche||'':'';$('p_adr').value=p?p.adresse||'':'';$('p_ao').value=p?p.ao||'':'';$('p_lot').value=p?p.lot||'':'';$('p_fin').value=p?p.fin||'':'';
   $('p_vis').textContent='';$('p_devs').textContent='';
   (p?p.visits||[]:[{}]).forEach(pvis);(p?p.devices||[]:[{}]).forEach(pdev);$('p_multi').checked=!!(p&&(p.devices||[]).some(d=>d.marche));multiUI();
   $('home').hidden=true;$('new').hidden=true;$('form').hidden=true;$('pform').hidden=false;window.scrollTo(0,0);
+  $('p_save').hidden=RO();if(RO()){lockForm($('pform'),true);$('p_del').hidden=true}
 }
 $('newplan').onclick=()=>openPlan(null);
 $('p_addv').onclick=()=>pvis({});$('p_addd').onclick=()=>{const l=[...$('p_devs').querySelectorAll('.dev')].pop();pdev(l?{designation:'',marque:'',modele:''}:{})};
